@@ -44,7 +44,7 @@ GEMINI_MODEL = os.getenv(
     "gemini-2.5-flash"
 )
 
-# Groq client using OpenAI-compatible SDK
+# Groq client
 groq_client = (
     OpenAI(
         api_key=GROQ_API_KEY,
@@ -99,7 +99,6 @@ class SymptomRequest(BaseModel):
 
 class PrescriptionRequest(BaseModel):
     prescriptionId: str
-
 
 
 # Authentication helper
@@ -247,19 +246,14 @@ def symptom_summary(
         )
 
 
-# Gemini: Prescription explanation
+
+# Gemini Primary + Groq Fallback: Prescription explanation
 @app.post("/api/ai/prescription-explanation")
 def prescription_explanation(
     request: PrescriptionRequest,
     authorization: str | None = Header(default=None)
 ):
     user, db = get_authenticated_user(authorization)
-
-    if not gemini_client:
-        raise HTTPException(
-            status_code=503,
-            detail="Gemini is not configured."
-        )
 
     prescription_id = request.prescriptionId.strip()
 
@@ -270,6 +264,7 @@ def prescription_explanation(
         )
 
     try:
+        # Verify that this prescription belongs to the logged-in patient
         result = (
             db.table("prescriptions")
             .select(
@@ -311,33 +306,100 @@ def prescription_explanation(
             f"Prescription data:\n{safe_record}"
         )
 
-        response = gemini_client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt
-        )
+        # 1. Try Gemini first
+        if gemini_client:
+            try:
+                response = gemini_client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=prompt
+                )
 
-        return {
-            "model": GEMINI_MODEL,
-            "explanation": response.text or "Unable to explain this prescription."
-        }
+                if response.text:
+                    logger.info("Prescription explanation generated using Gemini")
+
+                    return {
+                        "provider": "gemini",
+                        "model": GEMINI_MODEL,
+                        "explanation": response.text
+                    }
+
+                raise ValueError("Gemini returned an empty response.")
+
+            except Exception:
+                logger.exception(
+                    "Gemini unavailable. Switching to Groq fallback."
+                )
+        else:
+            logger.warning(
+                "Gemini is not configured. Switching to Groq fallback."
+            )
+
+        # 2. Automatically use Groq if Gemini fails
+        if groq_client:
+            try:
+                response = groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You explain existing doctor prescriptions in "
+                                "plain language. Do not diagnose, change, add, "
+                                "infer, or recommend medicines or doses. Repeat "
+                                "medicine instructions exactly as recorded. "
+                                "If information is missing, say it was not specified. "
+                                "Tell patients to ask their doctor or pharmacist "
+                                "about unclear instructions, side effects, allergies, "
+                                "missed doses, or changes. This is an explanation "
+                                "only, not medical advice. Use headings: What the "
+                                "doctor recorded, Medicine instructions "
+                                "(repeat exactly), Tests and follow-up, "
+                                "Questions to ask your doctor."
+                            )
+                        },
+                        {
+                            "role": "user",
+                            "content": prompt
+                        }
+                    ],
+                    max_tokens=700
+                )
+
+                explanation = response.choices[0].message.content
+
+                if explanation:
+                    logger.info(
+                        "Prescription explanation generated using Groq fallback"
+                    )
+
+                    return {
+                        "provider": "groq",
+                        "model": GROQ_MODEL,
+                        "fallback": True,
+                        "explanation": explanation
+                    }
+
+                raise ValueError("Groq returned an empty response.")
+
+            except Exception:
+                logger.exception("Groq prescription fallback failed")
+
+        # 3. Both providers failed
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Prescription explanation is temporarily unavailable. "
+                "Please try again later."
+            )
+        )
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception("Gemini prescription explanation failed")
+        logger.exception("Prescription explanation endpoint failed")
+
         raise HTTPException(
             status_code=503,
-            detail="The prescription explanation service is temporarily unavailable."
+            detail="Unable to process the prescription right now."
         )
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    uvicorn.run(
-        "server.main:app",
-        host="127.0.0.1",
-        port=8000,
-        reload=True
-    )
