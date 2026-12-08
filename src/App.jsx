@@ -15,8 +15,7 @@ const Select = ({label,children,...props}) => <label className="field-wrap"><spa
 const Textarea = ({label,...props}) => <label className="field-wrap"><span>{label}</span><textarea className={`${fieldClass} min-h-24`} {...props}/></label>
 const Button = ({children,variant='primary',className='',...props}) => <button className={`btn btn-${variant} ${className}`} {...props}>{children}</button>
 const dateToday = todayISO()
-const API_BASE_URL = 'http://127.0.0.1:8000'
-
+const API_BASE_URL = import.meta.env.VITE_API_URL
 export default function App() {
   const [session,setSession]=useState(null), [profile,setProfile]=useState(null), [loading,setLoading]=useState(true)
   const [page,setPage]=useState('overview'), [mobileNav,setMobileNav]=useState(false)
